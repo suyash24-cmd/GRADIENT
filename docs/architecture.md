@@ -20,7 +20,7 @@ For multiple inputs there is one VJP contribution per operand position. The chai
 |---|---|---|
 | a+b, a−b | (g,g), (g,−g) | Input shapes |
 | a×b | (g×b,g×a) | Opposite operand for each requested gradient |
-| a/b, b nonzero | (g/b, −g×(a/b)/b) | Denominator and quotient as needed |
+| a/b, b nonzero | (g/b, −g×(a/b)/b) | Denominator for numerator VJP. Both original operands for float32 denominator VJP, native quotient and denominator for float64 |
 | −a, exp(a), log(a) | −g, g×exp(a), g/a | Respectively nothing, output, positive input |
 | tanh(a), sigmoid(a) | g×(1−y²), g×y×(1−y) | Output y |
 | ReLU(a) | g×[a>0] | Boolean mask, derivative defined as zero at zero |
@@ -44,7 +44,7 @@ An operation author supplies a forward calculation, the minimum required saved s
 | Field or boundary | Contract |
 |---|---|
 | Value | Private NumPy ndarray, including a 0-D ndarray for scalars. Shape, ndim and dtype are derived. Any NumPy-supported rank within memory limits, including dimensions of length zero. |
-| Dtype | Real float32 or float64. Preserve supported array dtypes. Python numbers and numeric sequences default to float32. An explicit supported dtype permits conversion from real integer/floating inputs. Reject complex, bool and object data. A NumPy scalar follows the same dtype rules as a 0-D ndarray. Native Python real numeric sequences may contain nested rectangular sequences. Reject booleans even inside mixed numeric sequences, ragged shapes, and masked arrays. Index labels are separately validated integer arrays. |
+| Dtype | Real float32 or float64. Preserve float precision and normalize byte order to native during public construction, including an explicit non-native dtype. Tensor values, exports, parameter replacements, typed seeds and gradients use native float32 or float64. A typed seed or private replacement with a mismatched byte order raises a dtype error. Python numbers and numeric sequences default to float32. An explicit supported dtype permits conversion from real integer/floating inputs. Reject complex, bool and object data. A NumPy scalar follows the same dtype rules as a 0-D ndarray. Native Python real numeric sequences may contain nested rectangular sequences. Reject booleans even inside mixed numeric sequences, ragged shapes, and masked arrays. Index labels are separately validated integer arrays. |
 | Binary inputs | Tensors must have the same dtype. Coerce a real Python scalar literal to its tensor operand's dtype. Wrap external arrays explicitly with Tensor. This makes a float64 reference run and a float32 training run easy to audit. |
 | Ownership | Public construction copies external data. Public `numpy()` and gradient exports return independent copies. Internal results may adopt private arrays and views. `detach()` returns a constant leaf sharing the current immutable storage. |
 | Differentiation | Fixed `requires_grad`, identity-based equality/hash for bookkeeping, and origin state (leaf, live operation, released operation). Only tracked leaves have a persistent gradient buffer. `None` means no contribution yet. |
@@ -63,7 +63,7 @@ The following is the proposed v0.1 surface. Shape or value errors raise `ValueEr
 | `x.reshape(shape)`, `x.permute(axes)` | C-logical reshape with NumPy's unambiguous single inferred dimension. Permute takes a complete permutation, supports normalized negative axes, rejects duplicates. |
 | `x.sum(axis=None, keepdims=False)`, `x.mean(...)` | Axis is None, an integer or a tuple of integers. Scalar and empty-array contracts in §8. |
 | `x.exp()`, `x.log()`, `x.relu()`, `x.tanh()`, `x.sigmoid()` | Elementwise, shape-preserving. |
-| `x.backward(seed=None, *, retain_graph=False)` | Accumulates into tracked leaves. A scalar may omit the seed. Otherwise supply a numeric cotangent of the exact output shape and dtype. A Python real scalar seed takes the output dtype. No seed broadcasting. |
+| `x.backward(seed=None, *, retain_graph=False)` | Accumulates into tracked leaves. A scalar may omit the seed. Otherwise supply a numeric cotangent of the exact output shape and dtype. A Python real scalar seed takes the output dtype. Typed seeds may be NumPy arrays, NumPy floating scalars, or Tensors whose values act as constant cotangents. No seed broadcasting. |
 | `x.zero_grad()`, `x.detach()`, `gradient.no_grad()` | Reset a tracked leaf gradient to None, detach a value, or suspend recording. Resetting an empty or untracked leaf is idempotent. Backward on an untracked tensor raises. |
 | `nn.Module`, `nn.Parameter(data, *, dtype=None)` | Override `forward`, call `model(x)`. Explicit `register_parameter(name,p)` and `add_module(name,m)`. `named_parameters()`, `parameters()`, `state_dict()`, `load_state_dict(state)`. |
 | `nn.Linear(in_features, out_features, *, rng, dtype=float32, bias=True, init="xavier")`, `nn.ReLU()`, `nn.Sequential(*modules)` | Linear accepts `(...,I)`. Weight shape `(O,I)`, bias `(O,)`, result `x @ weight.permute((1,0)) + bias`. Leading dimensions pass through. |
@@ -180,6 +180,12 @@ The following regression uses the reviewer's exact inputs. The mean must be fini
 >>>
 
 ```
+
+**Multiplication and division VJPs.** For a float32 input that supplied multiple output coordinates by broadcasting, evaluate each local product (g×b or g×a) or numerator quotient (g/b) in float64. Sum back to the input shape in float64, then cast once to the leaf or intermediate's dtype. Opposite contributions of magnitude 4×10³⁸ can sum to exactly zero. Converting either contribution to float32 first loses that cancellation. An unreduced product or numerator quotient has only one elementary operation, so it can run directly in the operand dtype.
+
+For the float32 denominator derivative, start from the immutable forward operands a and b. Compute −((g×a)/b)/b in float64, reusing one private work array through the divisions and sign change. Apply any broadcast reduction before the final cast. With a≈10⁻³⁸, b≈10¹⁰ and g≈10³⁸, the stored float32 quotient is zero and the denominator gradient is approximately −10⁻²⁰. This rule retains the information needed for that gradient even when the public quotient rounds to zero or infinity.
+
+Widening here covers local arithmetic on finite float32 operands and a nonzero divisor. The final gradient still has the operand dtype and can overflow on cast. Float64 operations retain ordinary float64 range and rounding, and sums remain subject to cancellation and rounding error. Contributions from separate graph paths and separate backward calls accumulate in the declared dtype.
 
 **Other arithmetic.** Compute sigmoid by sign with masked branches, using 1/(1+exp(−x)) for x≥0 and exp(x)/(1+exp(x)) for x<0. Evaluating both branches with an eager selection function can overflow. Use NumPy tanh. For MSE, compute residuals, squares and reduction in float64 for float32 inputs, then cast the public result to input dtype. This prevents an individual float32 square from overflowing before a representable batch mean is taken. The prediction VJP is 2×residual times the upstream seed, divided by the element count for mean. The target contribution has opposite sign. Apply the same empty reduction rules as sum and mean. Widen float32 sum/mean accumulators to float64 before casting the reduced result back, including sums for unbroadcasting and loss reductions. Keep ordinary matmul, parameter and gradient buffers in their declared dtype. For float32 MSE backward, widen both operands **before subtraction**. Keep the residual, upstream cotangent, factor of two, and reduction scaling in float64. Cast each final operand gradient to its declared dtype after applying the mean divisor. A final result outside float32 range follows IEEE overflow.
 
@@ -317,7 +323,7 @@ A single engineer can begin the reference tests when the first operators land. L
 
 ## 18. Explicit acceptance criteria
 
-**Before implementation**, an independent reviewer should be able to derive the gradients for the asymmetric batch matmul in §8, walk both backward calls in §9, explain why a stale or partially released graph cannot modify a leaf, and reproduce the equal-logit counterexample. Record disagreements against the relevant contract and settle them before relying on that contract. The independent reviewer reported 91/100 and conditional approval for Phase 1, reproducing the matmul identities, the 70-coordinate asymmetric case and the equal-logit experiment. The numerical revisions in §11 and an actual Python 3.14 CPU reference smoke run are conditions of implementation. Each subsequent phase requires its own acceptance decision.
+**Before implementation**, an independent reviewer should be able to derive the gradients for the asymmetric batch matmul in §8, walk both backward calls in §9, explain why a stale or partially released graph cannot modify a leaf, and reproduce the equal-logit counterexample. Record disagreements against the relevant contract and settle them before relying on that contract. The independent reviewer reported 91/100 and conditional approval for Phase 1, reproducing the matmul identities, the 70-coordinate asymmetric case and the equal-logit experiment. The numerical revisions in §11 and an actual Python 3.14 CPU reference smoke run are conditions of implementation. Phase 1 subsequently passed independent review at 95/100, including 38 reviewer-owned acceptance tests. The reviewer used Python 3.13.5 and NumPy 2.3.5 with version restrictions bypassed. The qualified target remains Python 3.14.10 and NumPy 2.5.5. Phase 2 requires a separate acceptance decision.
 
 **For v0.1**, use the following pass/fail evidence. Thresholds describe proposed acceptance conditions.
 

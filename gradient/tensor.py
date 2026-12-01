@@ -1,8 +1,11 @@
 """Dense tensor leaves with private NumPy storage."""
 
 from collections.abc import Sequence
+from functools import partial
 
 import numpy as np
+
+from . import _ops, autograd
 
 
 def _check_real_input(data):
@@ -35,7 +38,7 @@ def _owned_data(data, dtype):
     if dtype.kind != "f" or dtype.itemsize not in (4, 8):
         raise TypeError(f"Tensor dtype must be float32 or float64, got {dtype}")
     try:
-        value = np.array(data, dtype=dtype, copy=True)
+        value = np.array(data, dtype=dtype.newbyteorder("="), copy=True)
     except ValueError as exc:
         raise ValueError(f"Tensor requires a rectangular numeric input: {exc}") from exc
     except OverflowError as exc:
@@ -47,10 +50,14 @@ def _owned_data(data, dtype):
 class Tensor:
     """An owned floating-point array. Both public constructors create leaves."""
 
+    # NumPy must defer reflected arithmetic to Tensor, including invalid array operands.
+    __array_ufunc__ = None
+
     def __init__(self, data, *, dtype=None, requires_grad=False):
         if not isinstance(requires_grad, (bool, np.bool_)):
             raise TypeError("Tensor requires_grad must be a boolean")
         self._data = _owned_data(data, dtype)
+        self._record = None
         self._requires_grad = bool(requires_grad)
         self._grad: np.ndarray | None = None
 
@@ -72,7 +79,7 @@ class Tensor:
 
     @property
     def is_leaf(self) -> bool:
-        return True
+        return self._record is None
 
     @property
     def grad(self) -> np.ndarray | None:
@@ -92,6 +99,91 @@ class Tensor:
         """Clear the gradient buffer. Repeated calls leave it empty."""
         self._grad = None
 
+    @staticmethod
+    def _result(value, record=None):
+        """Adopt an internal array or immutable snapshot without a public input copy."""
+        tensor = Tensor.__new__(Tensor)
+        tensor._data = np.asarray(value)
+        tensor._data.flags.writeable = False
+        tensor._record = record
+        tensor._requires_grad = record is not None
+        tensor._grad = None
+        return tensor
+
+    def detach(self):
+        return Tensor._result(self._data)
+
+    def backward(self, seed=None, *, retain_graph=False):
+        if isinstance(seed, Tensor):
+            seed = seed._data
+        autograd.backward(self, seed, retain_graph)
+
+    @staticmethod
+    def _operation(name, parents, vjp):
+        versions = tuple((p, p.version) for p in parents if isinstance(p, Parameter))
+        return autograd.Operation(name, parents, vjp, versions)
+
+    def _binary(self, other, op, *, reflected=False):
+        if not isinstance(other, Tensor):
+            if not isinstance(other, (int, float)) or isinstance(other, (bool, np.generic)):
+                raise TypeError(f"{op.__name__} expects a Tensor or real Python scalar")
+            other = Tensor(other, dtype=self.dtype)
+        if self.dtype != other.dtype:
+            raise TypeError(f"{op.__name__} expects equal dtypes, got {self.dtype} and {other.dtype}")
+        left, right = (other, self) if reflected else (self, other)
+        value = op(left._data, right._data)
+        record = None
+        if autograd.should_record(left, right):
+            vjp = _ops.binary_vjp(op, left._data, right._data, value,
+                                  left.requires_grad, right.requires_grad)
+            record = self._operation(op.__name__, (left, right), vjp)
+        return Tensor._result(value, record)
+
+    def __add__(self, other):
+        return self._binary(other, np.add)
+
+    def __radd__(self, other):
+        return self._binary(other, np.add, reflected=True)
+
+    def __sub__(self, other):
+        return self._binary(other, np.subtract)
+
+    def __rsub__(self, other):
+        return self._binary(other, np.subtract, reflected=True)
+
+    def __mul__(self, other):
+        return self._binary(other, np.multiply)
+
+    def __rmul__(self, other):
+        return self._binary(other, np.multiply, reflected=True)
+
+    def __truediv__(self, other):
+        return self._binary(other, np.divide)
+
+    def __rtruediv__(self, other):
+        return self._binary(other, np.divide, reflected=True)
+
+    def __neg__(self):
+        record = None
+        if autograd.should_record(self):
+            record = self._operation("negative", (self,), _ops.negative_vjp)
+        return Tensor._result(-self._data, record)
+
+    def _reduce(self, op, axis, keepdims):
+        value, axes, divisor = _ops.reduce(self._data, op, axis, keepdims)
+        record = None
+        if autograd.should_record(self):
+            vjp = partial(_ops.reduction_vjp, shape=self.shape, axes=axes,
+                          keepdims=keepdims, divisor=divisor)
+            record = self._operation(op.__name__, (self,), vjp)
+        return Tensor._result(value, record)
+
+    def sum(self, axis=None, keepdims=False):
+        return self._reduce(np.sum, axis, keepdims)
+
+    def mean(self, axis=None, keepdims=False):
+        return self._reduce(np.mean, axis, keepdims)
+
     def _copy_matching_array(self, value, name):
         if not isinstance(value, np.ndarray) or isinstance(value, np.ma.MaskedArray):
             raise TypeError(f"{name} must be an unmasked ndarray")
@@ -103,7 +195,7 @@ class Tensor:
 
     def _set_grad(self, value: np.ndarray) -> None:
         """Install a validated leaf gradient without borrowing the source buffer."""
-        if not self.requires_grad:
+        if not self.is_leaf or not self.requires_grad:
             raise RuntimeError("Only a tracked leaf can receive a gradient")
         self._grad = self._copy_matching_array(value, "gradient")
 

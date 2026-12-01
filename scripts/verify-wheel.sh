@@ -23,9 +23,10 @@ print("Installed GRADIENT:", location)
 PY
 "$python_bin" -m pip install 'pytest==9.2.0'
 "$python_bin" -m pip check
-"$python_bin" -I -m pytest -q --import-mode=importlib "$repo_root/tests/core/test_tensor.py"
+"$python_bin" -I -m pytest -q --import-mode=importlib "$repo_root/tests/core"
 "$python_bin" -I -m doctest "$repo_root/docs/architecture.md"
 "$python_bin" -I "$repo_root/examples/tensor_foundation.py"
+"$python_bin" -I "$repo_root/examples/autograd.py"
 mkdir -p "$repo_root/dist"
 cp "${wheel[0]}" "$repo_root/dist/"
 sha256sum "${wheel[0]}"

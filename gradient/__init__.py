@@ -1,5 +1,7 @@
-"""GRADIENT's CPU tensor foundation."""
+"""GRADIENT's CPU tensor and automatic differentiation engine."""
 
+from .autograd import no_grad
 from .tensor import Parameter, Tensor
+from .testing import gradcheck
 
-__all__ = ["Tensor", "Parameter"]
+__all__ = ["Tensor", "Parameter", "no_grad", "gradcheck"]
