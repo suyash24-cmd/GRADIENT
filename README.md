@@ -1,6 +1,6 @@
 # GRADIENT
 
-GRADIENT is a CPU-first deep learning framework under development in Python and NumPy. Phase 3 adds differentiable matrix products, shape transformations, nonlinear functions, and functional classification and regression losses. The [architecture review](docs/architecture.md) defines the roadmap and acceptance criteria.
+GRADIENT is a CPU-first deep learning framework under development in Python and NumPy. Phase 4 adds explicitly registered neural network modules, seeded linear layers and in-memory model state. The [architecture review](docs/architecture.md) defines the roadmap and acceptance criteria.
 
 ```python
 from gradient import Tensor
@@ -28,6 +28,23 @@ For a batch of observations, `logits = features @ weights + bias` produces one s
 
 Call `exp()`, `log()`, `relu()`, `sigmoid()` and `tanh()` on Tensors. These functions preserve shape and dtype. Log is differentiable on positive inputs. ReLU uses zero slope at zero. [Differentiable linear classifier example](examples/linear_loss.py)
 
+## Neural network modules
+
+```python
+import numpy as np
+from gradient import Tensor, nn
+
+rng = np.random.default_rng(3500)
+model = nn.Sequential(nn.Linear(3, 5, rng=rng, init="he"), nn.ReLU(),
+                      nn.Linear(5, 2, rng=rng))
+scores = model(Tensor([[1., 2., 3.]]))
+nn.functional.cross_entropy(scores, [1]).backward()
+state = model.state_dict()
+model.load_state_dict(state)
+```
+
+In a custom `nn.Module`, call `super().__init__()`, use `register_parameter(name, p)` or `add_module(name, child)`, and implement `forward`. Registration makes each member available by its name. Reusing a Parameter or child at multiple names shares its weights. Enumeration visits registered members depth-first in insertion order, yielding the first qualified name for each parameter identity. The state dictionary maps those canonical names to independent NumPy arrays. Loading validates all keys, shapes and dtypes, then replaces storage, increments each version once and clears its gradient. An unsuccessful load preserves existing graphs and gradients.
+
 ## Build and test the wheel
 
 Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and all three executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
@@ -49,7 +66,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" PYTHON="$PWD/.venv/bin/python" \
 To run the example separately, install the built wheel into an active Python 3.14 venv and execute the file.
 
 ```sh
-python -m pip install dist/gradient-0.1.0a4-py3-none-any.whl
+python -m pip install dist/gradient-0.1.0a5-py3-none-any.whl
 python -I examples/linear_loss.py
 ```
 
@@ -63,7 +80,7 @@ ref=artifacts/phase1/torch-cpu/bin/python
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt numpy==2.5.5
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt \
     --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
-"$ref" -m pip install dist/gradient-0.1.0a4-py3-none-any.whl pytest==9.2.0
+"$ref" -m pip install dist/gradient-0.1.0a5-py3-none-any.whl pytest==9.2.0
 "$ref" -m pip check
 "$ref" -I tests/reference/check_environment.py
 repo_root=$PWD

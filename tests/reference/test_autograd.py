@@ -185,3 +185,41 @@ def test_shared_nonlinear_linear_prediction_loss(dtype):
 @pytest.mark.parametrize("transform", [lambda x: x.permute((-1, 0, 1)), lambda x: x.reshape((4, -1))])
 def test_individual_transform_vjps(dtype, transform):
     check(transform, [np.random.default_rng(83).normal(size=(2, 3, 4)).astype(dtype)])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("leading", [(), (7,), (2, 3), (2, 0)])
+def test_nested_mlp_and_shared_layer_against_torch(dtype, leading):
+    from gradient import nn
+
+    rng = np.random.default_rng(849)
+    block = nn.Sequential(nn.Linear(5, 5, rng=rng, dtype=dtype, init="he"), nn.ReLU())
+    model = nn.Sequential(nn.Linear(3, 5, rng=rng, dtype=dtype), nn.ReLU(), block, block,
+                          nn.Linear(5, 4, rng=rng, dtype=dtype, bias=False))
+    td = torch.float32 if dtype == np.float32 else torch.float64
+    th_block = torch.nn.Sequential(torch.nn.Linear(5, 5, dtype=td), torch.nn.ReLU())
+    oracle = torch.nn.Sequential(torch.nn.Linear(3, 5, dtype=td), torch.nn.ReLU(), th_block,
+                                 th_block, torch.nn.Linear(5, 4, dtype=td, bias=False))
+    named = dict(model.named_parameters())
+    native = dict(oracle.named_parameters())
+    assert named.keys() == native.keys()
+    with torch.no_grad():
+        for name, p in native.items():
+            p.copy_(torch.from_numpy(named[name].numpy()))
+
+    data = rng.normal(size=leading + (3,)).astype(dtype)
+    labels = rng.integers(4, size=leading)
+    g = rng.normal(size=leading).astype(dtype)
+    x = Tensor(data, requires_grad=True)
+    tx = torch.tensor(data, requires_grad=True)
+    logits, scores = model(x), oracle(tx)
+    compare(logits.numpy(), scores)
+    loss = F.cross_entropy(logits, labels, reduction="none")
+    th_loss = torch.nn.functional.cross_entropy(scores.reshape(-1, 4),
+                                                torch.from_numpy(labels.reshape(-1)), reduction="none").reshape(leading)
+    compare(loss.numpy(), th_loss)
+    loss.backward(g)
+    th_loss.backward(torch.from_numpy(g))
+    compare(x.grad, tx.grad)
+    for name, p in named.items():
+        compare(p.grad, native[name].grad)

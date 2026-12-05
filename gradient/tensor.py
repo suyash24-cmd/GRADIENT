@@ -275,7 +275,14 @@ class Parameter(Tensor):
 
     def _replace_data(self, value: np.ndarray) -> None:
         """Swap storage after validation. Each successful swap advances the version."""
+        self._install_replacement(self._prepare_replacement(value))
+
+    def _prepare_replacement(self, value: np.ndarray) -> np.ndarray:
         replacement = self._copy_matching_array(value, "parameter replacement")
         replacement.flags.writeable = False
+        return replacement
+
+    def _install_replacement(self, replacement: np.ndarray) -> None:
+        """Commit an already validated, privately owned storage buffer."""
         self._data = replacement
         self._version += 1
