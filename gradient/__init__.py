@@ -3,6 +3,6 @@
 from .autograd import no_grad
 from .tensor import Parameter, Tensor
 from .testing import gradcheck
-from . import nn
+from . import data, nn, optim
 
-__all__ = ["Tensor", "Parameter", "no_grad", "gradcheck", "nn"]
+__all__ = ["Tensor", "Parameter", "no_grad", "gradcheck", "nn", "optim", "data"]

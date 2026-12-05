@@ -28,6 +28,7 @@ PY
 "$python_bin" -I "$repo_root/examples/tensor_foundation.py"
 "$python_bin" -I "$repo_root/examples/autograd.py"
 "$python_bin" -I "$repo_root/examples/linear_loss.py"
+"$python_bin" -I "$repo_root/examples/train.py"
 mkdir -p "$repo_root/dist"
 cp "${wheel[0]}" "$repo_root/dist/"
 sha256sum "${wheel[0]}"

@@ -1,0 +1,18 @@
+{
+  "seed": 3500,
+  "batch_size": 64,
+  "streams": ["generation", "split", "initialization", "batch_order"],
+  "moons": {"samples_per_class": 600, "noise_std": 0.15, "validation_fraction": 0.15, "test_fraction": 0.15, "widths": [2, 32, 32, 2]},
+  "digits": {"validation_fraction": 0.10, "feature_divisor": 16, "epochs": 30},
+  "optimizers": {
+    "sgd": {"class": "SGD", "lr": 0.05},
+    "momentum": {"class": "SGD", "lr": 0.03, "momentum": 0.9},
+    "adam": {"class": "Adam", "lr": 0.003, "betas": [0.9, 0.999], "eps": 1e-8},
+    "adamw": {"class": "AdamW", "lr": 0.003, "betas": [0.9, 0.999], "eps": 1e-8, "weight_decay": 0.01}
+  },
+  "moons_primary_epochs": 40,
+  "study_epochs": 20,
+  "paired_epochs": 10,
+  "paired_dtype": "float64",
+  "digit_optimizer": {"class": "Adam", "lr": 0.001, "betas": [0.9, 0.999], "eps": 1e-8}
+}
