@@ -1,6 +1,6 @@
 # GRADIENT
 
-GRADIENT is a CPU-first deep learning framework under development in Python and NumPy. Phase 2 provides first-order reverse-mode differentiation for scalar and multidimensional elementwise arithmetic, sum and mean. The [architecture review](docs/architecture.md) defines the roadmap and acceptance criteria.
+GRADIENT is a CPU-first deep learning framework under development in Python and NumPy. Phase 3 adds differentiable matrix products, shape transformations, nonlinear functions, and functional classification and regression losses. The [architecture review](docs/architecture.md) defines the roadmap and acceptance criteria.
 
 ```python
 from gradient import Tensor
@@ -20,11 +20,17 @@ A Parameter is a tracked leaf. Internal storage replacement keeps its Python ide
 
 A tracked operation records one input slot per operand. Backward adds contributions from all paths into each leaf. For an array output pass a seed of exactly its shape and native dtype. A seed selects the weighted sum of output coordinates to differentiate. Each call uses fresh temporary gradients. Leaf gradients accumulate until `zero_grad()`. By default a successful backward consumes the reachable operation records. Retain the graph if another loss or another seed will need the same intermediate. Changing a parameter invalidates graphs recorded against its old version.
 
-Available operations are `+`, `-`, `*`, `/`, unary negation, and `sum` and `mean` with optional axes and `keepdims`. Real Python scalar literals work on either side of arithmetic. Tensor operands must have matching dtypes. Use `x.detach()` to keep an immutable, untracked snapshot and `with no_grad():` for inference. Use `gradcheck(fn, inputs, seed=...)` for coordinatewise central differences of a smooth, deterministic function on independent float64 arrays.
+Tensor arithmetic includes `+`, `-`, `*`, `/`, unary negation, and `sum` and `mean` with optional axes and `keepdims`. The `@` operator accepts vectors, matrices and broadcast batches of matrices. Float32 forward matmul follows NumPy. Its backward pass contracts and reduces in float64. Use `reshape(shape)` for C-order reshaping and `permute(axes)` to reorder all dimensions. Real Python scalar literals work on either side of arithmetic. Tensor operands must have matching dtypes. Use `x.detach()` to keep an immutable, untracked snapshot and `with no_grad():` for inference. Use `gradcheck(fn, inputs, seed=...)` for coordinatewise central differences of a smooth, deterministic function on independent float64 arrays.
+
+## Differentiable predictions and losses
+
+For a batch of observations, `logits = features @ weights + bias` produces one score per class and observation. `gradient.nn.functional.cross_entropy(logits, labels)` uses the last axis for classes and expects integer labels shaped like the leading dimensions. `mse_loss(prediction, target)` requires matching shapes and dtypes. Both accept `reduction="none"`, `"sum"` or `"mean"`. A mean needs at least one loss element.
+
+Call `exp()`, `log()`, `relu()`, `sigmoid()` and `tanh()` on Tensors. These functions preserve shape and dtype. Log is differentiable on positive inputs. ReLU uses zero slope at zero. [Differentiable linear classifier example](examples/linear_loss.py)
 
 ## Build and test the wheel
 
-Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and both executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
+Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and all three executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
 
 ```sh
 PYTHON="$PWD/.venv/bin/python" bash scripts/verify-wheel.sh
@@ -43,8 +49,8 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" PYTHON="$PWD/.venv/bin/python" \
 To run the example separately, install the built wheel into an active Python 3.14 venv and execute the file.
 
 ```sh
-python -m pip install dist/gradient-0.1.0a3-py3-none-any.whl
-python -I examples/autograd.py
+python -m pip install dist/gradient-0.1.0a4-py3-none-any.whl
+python -I examples/linear_loss.py
 ```
 
 ## Verify the external CPU reference
@@ -57,7 +63,7 @@ ref=artifacts/phase1/torch-cpu/bin/python
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt numpy==2.5.5
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt \
     --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
-"$ref" -m pip install dist/gradient-0.1.0a3-py3-none-any.whl pytest==9.2.0
+"$ref" -m pip install dist/gradient-0.1.0a4-py3-none-any.whl pytest==9.2.0
 "$ref" -m pip check
 "$ref" -I tests/reference/check_environment.py
 repo_root=$PWD

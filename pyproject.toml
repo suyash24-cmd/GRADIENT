@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "GRADIENT"
-version = "0.1.0a3"
+version = "0.1.0a4"
 description = "CPU-first tensor computing with Python and NumPy"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = ["numpy==2.5.5"]
 
 [tool.setuptools]
-packages = ["gradient"]
+packages = ["gradient", "gradient.nn"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/core"]

@@ -21,8 +21,8 @@ For multiple inputs there is one VJP contribution per operand position. The chai
 | a+b, a−b | (g,g), (g,−g) | Input shapes |
 | a×b | (g×b,g×a) | Opposite operand for each requested gradient |
 | a/b, b nonzero | (g/b, −g×(a/b)/b) | Denominator for numerator VJP. Both original operands for float32 denominator VJP, native quotient and denominator for float64 |
-| −a, exp(a), log(a) | −g, g×exp(a), g/a | Respectively nothing, output, positive input |
-| tanh(a), sigmoid(a) | g×(1−y²), g×y×(1−y) | Output y |
+| −a, exp(a), log(a) | −g, g×exp(a), g/a | Respectively nothing, original input for scaled exp, positive input |
+| tanh(a), sigmoid(a) | g×(1−y²), g×y×(1−y) algebraically | Original input for stable tail derivatives |
 | ReLU(a) | g×[a>0] | Boolean mask, derivative defined as zero at zero |
 | reshape, permute | Restore input shape in forward logical order, apply inverse permutation | Input shape or inverse permutation |
 | sum, mean | Restore reduced axes, broadcast g, scale by reciprocal count for mean | Shape, normalized axes, keepdims, count |
@@ -158,13 +158,15 @@ Load into a newly constructed or compatible existing model. Validate the full sc
 
 ## 11. Numerical stability
 
-**Multiclass cross-entropy.** Accept finite logits of shape `(..., C)` with C≥1 and integer labels of exact shape `(...,)` in [0,C). A single class vector takes a scalar label. For each row, compute s = z − max(z), D = Σ exp(s), and **loss = log(D) − s[target]**. The shift cancels algebraically and at least one exponential is one. In backward take an owned working copy of p = exp(s)/D, subtract one at the target in each row, and multiply by the upstream weight per row. For mean divide by the number of labels. Save one probability array and a private copy of the label indices for a recorded call. Retained backward must leave the saved p untouched. Index subtraction avoids materializing a one-hot tensor.
+**Multiclass cross-entropy.** Accept finite logits of shape `(..., C)` with C≥1 and integer labels of exact shape `(...,)` in [0,C). A single class vector takes a scalar label. For each row, compute s = z − max(z), D = Σ exp(s), and **loss = log(D) − s[target]**. The shift cancels algebraically and at least one exponential is one. In backward take an owned working copy of p = exp(s)/D, apply the target correction in each row, and multiply by the upstream weight per row. For mean divide by the number of labels. Save one probability array and a private copy of the label indices for a recorded call. Retained backward must leave the saved p untouched. Index subtraction avoids materializing a one-hot tensor.
+
+Phase 3 computes log(D) as log1p of the sum of exponentials excluding one maximum. For the target logit gradient it uses the negative sum of the other probabilities. These forms retain small correct-class losses and gradients when the target probability rounds to one.
 
 A concrete counterexample on the target venv used three identical logits of 10²⁰. Computing `(max + log(D)) - z[target]` gave 0.0 in float32 and float64. Staying in shifted coordinates gave 1.0986123085 and 1.0986122887 respectively, as expected for log(3). Require this case, ±1000 logits, equal maxima, C=1, and translation invariance for representable shifts. For zero labels return an empty unreduced loss or zero sum. Mean raises. Probabilities can legitimately underflow to zero in the tails.
 
 For float32 cross-entropy, convert logits to float64 **before** subtracting the row maximum. Compute exponentials, denominator, shifted target difference and per-row losses in float64. Apply the requested reduction in float64 and cast once at the public result. Keep the saved probabilities and seed scaling wide through backward, casting the final logit gradient once. A representable mean can result from an individual loss too large for float32.
 
-The following regression uses the reviewer's exact inputs. The mean must be finite and equal to float32(3e38) after rounding. The unreduced first row and the sum must overflow to positive infinity on conversion to float32. For later framework tests use these expectations even if a reference library's float32 path also overflows early. The executable NumPy examples in this section establish expected values for the future loss suite.
+The following regression uses the reviewer's exact inputs. The mean must be finite and equal to float32(3e38) after rounding. The unreduced first row and the sum must overflow to positive infinity on conversion to float32. Use these expectations in framework tests even if a reference library's float32 path also overflows early. The executable NumPy examples in this section establish expected values for the future loss suite.
 
 ```pycon
 >>> import numpy as np
@@ -187,7 +189,11 @@ For the float32 denominator derivative, start from the immutable forward operand
 
 Widening here covers local arithmetic on finite float32 operands and a nonzero divisor. The final gradient still has the operand dtype and can overflow on cast. Float64 operations retain ordinary float64 range and rounding, and sums remain subject to cancellation and rounding error. Contributions from separate graph paths and separate backward calls accumulate in the declared dtype.
 
-**Other arithmetic.** Compute sigmoid by sign with masked branches, using 1/(1+exp(−x)) for x≥0 and exp(x)/(1+exp(x)) for x<0. Evaluating both branches with an eager selection function can overflow. Use NumPy tanh. For MSE, compute residuals, squares and reduction in float64 for float32 inputs, then cast the public result to input dtype. This prevents an individual float32 square from overflowing before a representable batch mean is taken. The prediction VJP is 2×residual times the upstream seed, divided by the element count for mean. The target contribution has opposite sign. Apply the same empty reduction rules as sum and mean. Widen float32 sum/mean accumulators to float64 before casting the reduced result back, including sums for unbroadcasting and loss reductions. Keep ordinary matmul, parameter and gradient buffers in their declared dtype. For float32 MSE backward, widen both operands **before subtraction**. Keep the residual, upstream cotangent, factor of two, and reduction scaling in float64. Cast each final operand gradient to its declared dtype after applying the mean divisor. A final result outside float32 range follows IEEE overflow.
+**Matrix products.** Forward uses NumPy matmul in the declared dtype. Each requested backward contraction casts the original opposite operand and the reshaped seed to float64 before multiplication. Reduce the batch axes in float64 before the final cast. A single contraction can overflow internally even without broadcasting. Two batch contributions can individually exceed float32 range and cancel, or can individually round to zero and sum to one float32 subnormal. NumPy broadcasts the input views implicitly. A raw batch-shaped adjoint still needs storage until it has been reduced. Process the two input slots sequentially.
+
+**Nonlinearities.** Sigmoid forward uses q = exp(−|x|) and selects 1/(1+q) for x≥0 and q/(1+q) otherwise. Both expressions are safe to evaluate. NumPy supplies exp, log, maximum and tanh forward semantics. For sigmoid backward use t = exp(−|x|/2) and r = t/(1+t²). For tanh use t = exp(−|x|) and r = 2t/(1+t²). In each case (g×r)×r applies the seed before the last product, in float64. Exp backward uses four factors of exp(x/4) multiplied into the seed in float64. Finite x with a zero seed gives zero. These VJPs use the original input even when the public forward value has saturated or overflowed. Log evaluates g/x under NumPy rules, with the derivative defined for x>0. ReLU forwards NaNs via maximum and uses the mask x>0 for its VJP. Nonfinite inputs or seeds can propagate infinities or NaNs. The last dtype cast can overflow or underflow.
+
+**Squared error and reductions.** For MSE, compute residuals, squares and reduction in float64 for float32 inputs, then cast the public result to input dtype. This prevents an individual float32 square from overflowing before a representable batch mean is taken. The prediction VJP is 2×residual times the upstream seed, divided by the element count for mean. The target contribution has opposite sign. Apply the same empty reduction rules as sum and mean. Widen float32 sum/mean accumulators to float64 before casting the reduced result back, including sums for unbroadcasting and loss reductions. Keep ordinary matmul, parameter and gradient buffers in their declared dtype. For float32 MSE backward, widen both operands **before subtraction**. Keep the residual, upstream cotangent, factor of two, and reduction scaling in float64. Cast each final operand gradient to its declared dtype after applying the mean divisor. A final result outside float32 range follows IEEE overflow.
 
 For the MSE regression below the mean and both mean-scaled gradients fit in float32. Evaluating the unscaled seeded gradient in float32 first would overflow.
 
@@ -247,7 +253,7 @@ Arrows mean “imports or calls.” Public re-exports are omitted.
 experiments / examples → data, nn, optim, checkpoint, graph
 checkpoint             → nn.modules, optim
 nn.modules             → tensor
-nn.functional          → tensor, _ops
+nn.functional          → tensor, autograd, NumPy
 optim                  → tensor.Parameter
 testing                → tensor
 graph                  → tensor, autograd
@@ -323,7 +329,7 @@ A single engineer can begin the reference tests when the first operators land. L
 
 ## 18. Explicit acceptance criteria
 
-**Before implementation**, an independent reviewer should be able to derive the gradients for the asymmetric batch matmul in §8, walk both backward calls in §9, explain why a stale or partially released graph cannot modify a leaf, and reproduce the equal-logit counterexample. Record disagreements against the relevant contract and settle them before relying on that contract. The independent reviewer reported 91/100 and conditional approval for Phase 1, reproducing the matmul identities, the 70-coordinate asymmetric case and the equal-logit experiment. The numerical revisions in §11 and an actual Python 3.14 CPU reference smoke run are conditions of implementation. Phase 1 subsequently passed independent review at 95/100, including 38 reviewer-owned acceptance tests. The reviewer used Python 3.13.5 and NumPy 2.3.5 with version restrictions bypassed. The qualified target remains Python 3.14.10 and NumPy 2.5.5. Phase 2 requires a separate acceptance decision.
+**Before implementation**, an independent reviewer should be able to derive the gradients for the asymmetric batch matmul in §8, walk both backward calls in §9, explain why a stale or partially released graph cannot modify a leaf, and reproduce the equal-logit counterexample. Record disagreements against the relevant contract and settle them before relying on that contract. The independent reviewer reported 91/100 and conditional approval for Phase 1, reproducing the matmul identities, the 70-coordinate asymmetric case and the equal-logit experiment. The numerical revisions in §11 and an actual Python 3.14 CPU reference smoke run are conditions of implementation. Phase 1 subsequently passed independent review at 95/100, including 38 reviewer-owned acceptance tests. The reviewer used Python 3.13.5 and NumPy 2.3.5 with version restrictions bypassed. The qualified target remains Python 3.14.10 and NumPy 2.5.5. Corrected Phase 2 wheel 0.1.0a3 subsequently passed independent acceptance, including 27 numerical stress probes. Phase 3 is submitted separately.
 
 **For v0.1**, use the following pass/fail evidence. Thresholds describe proposed acceptance conditions.
 

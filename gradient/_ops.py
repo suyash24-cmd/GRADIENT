@@ -115,3 +115,84 @@ def reduction_vjp(g, *, shape, axes, keepdims, divisor):
     if divisor != 1:
         g = (g.astype(np.float64, copy=False) / divisor).astype(g.dtype, copy=False)
     return (np.broadcast_to(g, shape),)
+
+
+def matmul_vjp(a, b, need_a, need_b):
+    """Undo vector promotion and batch broadcasting after each wide contraction."""
+    left = a[None, :] if a.ndim == 1 else a
+    right = b[:, None] if b.ndim == 1 else b
+    ls, rs = left.shape, right.shape
+    original_left, original_right = a.shape, b.shape
+    full_shape = np.broadcast_shapes(ls[:-2], rs[:-2]) + (ls[-2], rs[-1])
+    # Save unexpanded, immutable inputs only for the slots that need them.
+    bt = right.swapaxes(-1, -2) if need_a else None
+    at = left.swapaxes(-1, -2) if need_b else None
+
+    def vjp(g):
+        upstream = g.reshape(full_shape).astype(np.float64, copy=False)
+        da = db = None
+        if bt is not None:
+            raw = upstream @ bt.astype(np.float64, copy=False)
+            da = sum_to_shape(raw, ls, g.dtype).reshape(original_left)
+            del raw
+        if at is not None:
+            raw = at.astype(np.float64, copy=False) @ upstream
+            db = sum_to_shape(raw, rs, g.dtype).reshape(original_right)
+        return da, db
+
+    return vjp
+
+
+def integer_tuple(values, name):
+    if not isinstance(values, (list, tuple)):
+        raise TypeError(f"{name} requires a tuple or list of integers")
+    if any(not isinstance(v, (int, np.integer)) or isinstance(v, (bool, np.bool_)) for v in values):
+        raise TypeError(f"{name} requires integer dimensions or axes")
+    return tuple(map(int, values))
+
+
+def reshape_vjp(g, *, shape):
+    return (g.reshape(shape, order="C"),)
+
+
+def permute_vjp(g, *, inverse):
+    return (g.transpose(inverse),)
+
+
+def sigmoid(x):
+    # Both branches use an exponential with a nonpositive argument.
+    q = np.exp(-np.abs(x))
+    return np.where(x >= 0, 1 / (1 + q), q / (1 + q))
+
+
+def exp_vjp(g, x):
+    # Distribute the exponent over four products. For example, exp(1000)
+    # overflows float64, while a tiny seed times exp(1000) can still fit.
+    exponent = np.multiply(x, 0.25, dtype=np.float64)
+    exponent = np.where((g == 0) & np.isfinite(x), 0.0, exponent)
+    factor = np.exp(exponent)
+    dx = np.asarray(g * factor)
+    for _ in range(3):
+        np.multiply(dx, factor, out=dx)
+    return (dx.astype(g.dtype, copy=False),)
+
+
+def log_vjp(g, x):
+    return (g / x,)
+
+
+def relu_vjp(g, positive):
+    return (g * positive,)
+
+
+def sigmoid_vjp(g, x):
+    # The square root of the derivative retains range in both tails.
+    t = np.exp(-0.5 * np.abs(x.astype(np.float64, copy=False)))
+    root = t / (1 + t * t)
+    return (((g * root) * root).astype(g.dtype, copy=False),)
+
+
+def tanh_vjp(g, x):
+    t = np.exp(-np.abs(x), dtype=np.float64)
+    root = (2 * t) / (1 + t * t)
+    return (((g * root) * root).astype(g.dtype, copy=False),)

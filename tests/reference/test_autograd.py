@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from gradient import Tensor
+from gradient.nn import functional as F
 
 
 def compare(actual, reference):
@@ -98,3 +99,89 @@ def test_shared_composition_and_retained_seeds(dtype):
         loss.backward(seed, retain_graph=retain)
         oracle.backward(torch.from_numpy(seed.copy()), retain_graph=retain)
         compare(x.grad, ref.grad)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("shapes", [
+    ((5,), (5,)), ((3, 5), (5,)), ((5,), (5, 4)), ((3, 5), (5, 4)),
+    ((5,), (2, 5, 4)), ((2, 3, 4, 5), (5,)), ((2, 1, 3, 5), (4, 5, 2)),
+    ((2, 3, 0), (0, 7)), ((1, 3, 5), (0, 5, 2)), ((1, 1, 2, 1), (1, 1, 3)),
+    ((0,), (0,)),
+])
+def test_matmul(dtype, shapes):
+    rng = np.random.default_rng(507)
+    arrays = [rng.normal(size=s).astype(dtype) for s in shapes]
+    check(operator.matmul, arrays)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("tracked", [(True, False), (False, True), (True, True)])
+def test_strided_matmul_and_transform_composition(dtype, tracked):
+    rng = np.random.default_rng(32)
+    def fn(a, b):
+        return (a.permute((1, 0)) @ b.permute((-1, 0))).permute((1, 0)).reshape((6, 2))
+    arrays = [rng.normal(size=s).astype(dtype) for s in [(5, 3), (4, 5)]]
+    check(fn, arrays, tracked=tracked)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("method", ["exp", "log", "relu", "sigmoid", "tanh"])
+@pytest.mark.parametrize("shape", [(), (2, 0, 4), (2, 3, 4)])
+def test_activation_vjps(dtype, method, shape):
+    values = np.random.default_rng(42).normal(size=shape).astype(dtype)
+    if method == "log":
+        values = np.asarray(np.abs(values) + 0.5, dtype=dtype)
+    check(lambda x: getattr(x, method)(), [values])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("reduction", ["mean", "none", "sum"])
+@pytest.mark.parametrize("shape", [(4,), (2, 3, 5)])
+def test_ce_vjps(dtype, reduction, shape):
+    rng = np.random.default_rng(923)
+    values = rng.normal(size=shape).astype(dtype)
+    indices = rng.integers(shape[-1], size=shape[:-1])
+    def oracle(x):
+        out = torch.nn.functional.cross_entropy(x.reshape(-1, shape[-1]),
+                                                torch.from_numpy(indices.reshape(-1)), reduction=reduction)
+        return out.reshape(shape[:-1]) if reduction == "none" else out
+    check(lambda x: F.cross_entropy(x, indices, reduction), [values], oracle=oracle)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("reduction", ["mean", "none", "sum"])
+@pytest.mark.parametrize("tracked", [(True, False), (False, True), (True, True)])
+def test_mse_vjps(dtype, reduction, tracked):
+    rng = np.random.default_rng(593)
+    arrays = [rng.normal(size=(2, 3, 4)).astype(dtype) for _ in tracked]
+    check(lambda a, b: F.mse_loss(a, b, reduction), arrays, tracked=tracked,
+          oracle=lambda a, b: torch.nn.functional.mse_loss(a, b, reduction=reduction))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("reduction", ["none", "sum"])
+def test_empty_loss_vjps(dtype, reduction):
+    arrays = [np.empty((0, 3), dtype)] * 2
+    check(lambda a, b: F.mse_loss(a, b, reduction), arrays,
+          oracle=lambda a, b: torch.nn.functional.mse_loss(a, b, reduction=reduction))
+    labels = np.empty((0,), np.int64)
+    check(lambda x: F.cross_entropy(x, labels, reduction), arrays[:1],
+          oracle=lambda x: torch.nn.functional.cross_entropy(x, torch.from_numpy(labels), reduction=reduction))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_shared_nonlinear_linear_prediction_loss(dtype):
+    rng = np.random.default_rng(714)
+    arrays = [rng.normal(size=s).astype(dtype) for s in [(3, 4), (4, 2), (2,)]]
+    labels = np.array([1, 0, 1], np.int64)
+    def scores(x, w, b):
+        shared = x @ w + b
+        return shared + shared.tanh()
+    check(lambda x, w, b: F.cross_entropy(scores(x, w, b), labels), arrays,
+          oracle=lambda x, w, b: torch.nn.functional.cross_entropy(scores(x, w, b), torch.from_numpy(labels)))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("transform", [lambda x: x.permute((-1, 0, 1)), lambda x: x.reshape((4, -1))])
+def test_individual_transform_vjps(dtype, transform):
+    check(transform, [np.random.default_rng(83).normal(size=(2, 3, 4)).astype(dtype)])
