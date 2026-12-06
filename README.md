@@ -51,9 +51,15 @@ For each mini-batch, call `optimizer.zero_grad()`, compute a loss, call `loss.ba
 
 Run `python -I examples/train.py` after installing the wheel. Fixed-protocol experiments cover two moons, writer-separated UCI digits, four optimizers and a CPU PyTorch comparison. [Training example](examples/train.py) · [Phase 5 verification and reproduction](docs/phase5-verification.md)
 
+## Save weights, resume training and inspect a graph
+
+Use `checkpoint.save(path, model)` and `checkpoint.load(path, model)` for inference weights. For training, clear all model gradients at the epoch boundary. Pass the optimizer and a run-state dictionary containing `next_epoch`, `data_fingerprint`, `split_id`, `config_id` and `rng_states`. Map each generator name to its `bit_generator.state`. Loading into a compatible model and optimizer returns the run state. Check its identifiers and assign the returned states to the corresponding generators before taking the next batch. A successful load preserves parameter identities, increments versions and clears gradients. [Executable resume example](examples/resume.py)
+
+`gradient.graph.to_svg(output)` returns standalone SVG text. Render before consuming the graph, or after `backward(retain_graph=True)` to include accumulated leaf gradients. Every operand slot gets a separate labeled edge, including both uses of a tied input. [Phase 6 verification, figures and reproduction](docs/phase6-verification.md)
+
 ## Build and test the wheel
 
-Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and all four executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
+Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and all five executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
 
 ```sh
 PYTHON="$PWD/.venv/bin/python" bash scripts/verify-wheel.sh
@@ -72,7 +78,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" PYTHON="$PWD/.venv/bin/python" \
 To run the example separately, install the built wheel into an active Python 3.14 venv and execute the file.
 
 ```sh
-python -m pip install dist/gradient-0.1.0a6-py3-none-any.whl
+python -m pip install dist/gradient-0.1.0a7-py3-none-any.whl
 python -I examples/linear_loss.py
 ```
 
@@ -86,7 +92,7 @@ ref=artifacts/phase1/torch-cpu/bin/python
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt numpy==2.5.5
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt \
     --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
-"$ref" -m pip install dist/gradient-0.1.0a6-py3-none-any.whl pytest==9.2.0
+"$ref" -m pip install dist/gradient-0.1.0a7-py3-none-any.whl pytest==9.2.0
 "$ref" -m pip check
 "$ref" -I tests/reference/check_environment.py
 repo_root=$PWD

@@ -60,20 +60,34 @@ def evaluate(engine, x, y, classes):
             "confusion": confusion.tolist(), "per_class_accuracy": (confusion.diagonal()/confusion.sum(1)).tolist()}
 
 
+def _optional_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
 def environment(torch_run):
-    cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-               if line.startswith("model name"))
+    cpu = next((line.split(":", 1)[1].strip() for line in _optional_text("/proc/cpuinfo").splitlines()
+                if line.startswith("model name") and ":" in line), None)
+    try:
+        affinity = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = None
     info = {"python": platform.python_version(), "numpy": np.__version__, "gradient": version("GRADIENT"),
-            "platform": platform.platform(), "cpu": cpu, "cpu_affinity": sorted(os.sched_getaffinity(0)),
-            "ram": Path("/proc/meminfo").read_text().splitlines()[0],
-            "power": {f.name: f.read_text().strip() for f in Path("/sys/class/power_supply").glob("*/online")},
-            "governor": Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip(),
+            "platform": platform.platform(), "cpu": cpu, "cpu_affinity": affinity,
+            "ram": next(iter(_optional_text("/proc/meminfo").splitlines()), None),
+            "power": {f.parent.name: val for f in Path("/sys/class/power_supply").glob("*/online")
+                      if (val := _optional_text(f))},
+            "governor": _optional_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") or None,
             "numpy_build": np.show_config(mode="dicts"), "argv": sys.argv, "executable": sys.executable,
             "thread_env": {k: os.environ.get(k) for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}}
-    # Query the BLAS loaded by the qualified Linux NumPy wheel if available.
     libs = Path(np.__file__).resolve().parent.parent / "numpy.libs"
     for lib in libs.glob("*openblas*.so*"):
-        query = getattr(ctypes.CDLL(str(lib)), "scipy_openblas_get_num_threads64_", None)
+        try:
+            query = getattr(ctypes.CDLL(str(lib)), "scipy_openblas_get_num_threads64_", None)
+        except OSError:
+            continue
         if query:
             info["numpy_blas_threads"] = query()
     if torch_run:

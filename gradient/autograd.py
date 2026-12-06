@@ -40,7 +40,7 @@ class Operation:
     versions: tuple[tuple[Parameter, int], ...]
 
 
-def _postorder(root):
+def _postorder(root, *, include_constants=False):
     """Parents before consumers, using an explicit DFS stack."""
     order = []
     visited = set()
@@ -50,9 +50,9 @@ def _postorder(root):
         if exiting:
             order.append(node)
             continue
-        if node in visited:
+        if id(node) in visited:
             continue
-        visited.add(node)
+        visited.add(id(node))
         record = node._record
         if record is RELEASED:
             raise RuntimeError("backward reached a released graph; retain or recompute the forward")
@@ -66,7 +66,7 @@ def _postorder(root):
                 )
         stack.append((node, True))
         for parent in reversed(record.parents):
-            if parent.requires_grad:
+            if include_constants or parent.requires_grad:
                 stack.append((parent, False))
     return order
 
