@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "Please cite GRADIENT and the UCI dataset separately when using the digit experiments."
+title: "GRADIENT — Intelligence from First Principles"
+type: software
+version: 0.1.0rc2
+authors:
+  - name: "Birhade Suyash Hemant"
+keywords:
+  - automatic differentiation
+  - numerical computing
+  - machine learning systems
+license: MIT
+repository-code: "https://github.com/suyash24-cmd/GRADIENT"

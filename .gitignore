@@ -11,3 +11,9 @@ dist/
 .ipynb_checkpoints/
 artifacts/
 checkpoints/
+.aws/
+.codex/
+.agents/
+.env.*
+*.pem
+*.key

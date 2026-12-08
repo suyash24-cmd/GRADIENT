@@ -1,0 +1,5 @@
+include README.md pyproject.toml LICENSE NOTICE.md
+recursive-include gradient *.py
+prune tests
+prune studio
+global-exclude *.py[cod]

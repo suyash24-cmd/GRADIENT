@@ -1,0 +1,6 @@
+Alpaydin, E. and Kaynak, C. (1998). Optical Recognition of Handwritten Digits [Dataset].
+UCI Machine Learning Repository. DOI 10.24432/C50P49.
+https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits
+License: Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/
+The companion cache/uci.zip contains the original downloaded archive. Experiments used the processed
+optdigits.tra and optdigits.tes files. Features divided by 16. Split indices refer to original file rows.
