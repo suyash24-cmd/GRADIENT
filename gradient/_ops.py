@@ -117,13 +117,51 @@ def reduction_vjp(g, *, shape, axes, keepdims, divisor):
     return (np.broadcast_to(g, shape),)
 
 
+_MATMUL_PACK_THRESHOLD = 8 * 1024**2
+
+
+def _independent_batch_vjp(left, right, left_axes, batch_rank, need_a, need_b):
+    """Fuse disjoint batch reductions into wide GEMMs without a raw adjoint per batch pair."""
+    ls, rs = left.shape, right.shape
+    k = ls[-1]
+    # Pack G as (left batches × rows, right batches × columns).
+    right_axes = tuple(i for i in range(batch_rank) if i not in left_axes)
+    axes = left_axes + (batch_rank,) + right_axes + (batch_rank + 1,)
+    rows, cols = prod(ls[:-1]), prod(rs[:-2]) * rs[-1]
+    a = left if need_b else None
+    bt = right.swapaxes(-1, -2) if need_a else None
+
+    def vjp(g):
+        packed = np.asarray(g.transpose(axes), dtype=np.float64, order="C").reshape(rows, cols)
+        da = db = None
+        if bt is not None:
+            weights = np.asarray(bt, dtype=np.float64, order="C").reshape(cols, k)
+            da = (packed @ weights).reshape(ls).astype(g.dtype)
+        if a is not None:
+            inputs = np.asarray(a, dtype=np.float64, order="C").reshape(rows, k)
+            dw = (packed.T @ inputs).reshape(rs[:-2] + (rs[-1], k))
+            db = dw.swapaxes(-1, -2).astype(g.dtype)
+        return da, db
+
+    return vjp
+
+
 def matmul_vjp(a, b, need_a, need_b):
     """Undo vector promotion and batch broadcasting after each wide contraction."""
     left = a[None, :] if a.ndim == 1 else a
     right = b[:, None] if b.ndim == 1 else b
     ls, rs = left.shape, right.shape
     original_left, original_right = a.shape, b.shape
-    full_shape = np.broadcast_shapes(ls[:-2], rs[:-2]) + (ls[-2], rs[-1])
+    batch = np.broadcast_shapes(ls[:-2], rs[:-2])
+    full_shape = batch + (ls[-2], rs[-1])
+    if len(batch) >= 2 and a.dtype == np.float32 and all(full_shape):
+        raw_bytes = 8 * prod(batch) * ls[-1] * max(ls[-2] if need_a else 0, rs[-1] if need_b else 0)
+        if raw_bytes >= _MATMUL_PACK_THRESHOLD:
+            ab = (1,) * (len(batch) + 2 - len(ls)) + ls[:-2]
+            bb = (1,) * (len(batch) + 2 - len(rs)) + rs[:-2]
+            left_axes = tuple(i for i, extent in enumerate(ab) if extent > 1)
+            if left_axes and any(n > 1 for n in bb) and all(bb[i] == 1 for i in left_axes):
+                return _independent_batch_vjp(left, right, left_axes, len(batch), need_a, need_b)
     # Save unexpanded, immutable inputs only for the slots that need them.
     bt = right.swapaxes(-1, -2) if need_a else None
     at = left.swapaxes(-1, -2) if need_b else None

@@ -223,3 +223,12 @@ def test_nested_mlp_and_shared_layer_against_torch(dtype, leading):
     compare(x.grad, tx.grad)
     for name, p in named.items():
         compare(p.grad, native[name].grad)
+
+
+def test_large_disjoint_batches_against_native_torch():
+    # The raw right adjoint spans 8 MiB in float64, activating the public
+    # float32 packing path without modifying the dispatch threshold.
+    rng = np.random.default_rng(734)
+    arrays = [rng.normal(scale=.2, size=s).astype(np.float32)
+              for s in ((8, 1, 4, 64), (32, 64, 64))]
+    check(operator.matmul, arrays)

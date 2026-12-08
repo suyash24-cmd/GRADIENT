@@ -57,6 +57,10 @@ Use `checkpoint.save(path, model)` and `checkpoint.load(path, model)` for infere
 
 `gradient.graph.to_svg(output)` returns standalone SVG text. Render before consuming the graph, or after `backward(retain_graph=True)` to include accumulated leaf gradients. Every operand slot gets a separate labeled edge, including both uses of a tied input. [Phase 6 verification, figures and reproduction](docs/phase6-verification.md)
 
+## CPU performance
+
+On the Ryzen 5 3500U with one thread and battery power, backward for float32 `(16,1,32,128) @ (16,128,64)` took 30.21 ms median in a8 and 34.32 ms in the paired a7 baseline. Packing independent batch axes into two float64 matrix products reduced traced peak allocations from 23.75 to 9.25 MiB. The 64→64→10 MLP at batch 32 took 1.181 ms per complete Adam step in GRADIENT and 1.046 ms in CPU PyTorch. These results describe the measured shapes, precision rules and machine state. [Benchmark report and reproduction](docs/phase7-performance.md)
+
 ## Build and test the wheel
 
 Run from the repository root with CPython 3.14.10. The verification script creates a temporary clean venv, builds the wheel with the pinned setuptools backend, checks the import path, and runs the core tests in isolated Python mode outside the checkout. It also executes the numerical examples in the architecture review and all five executable examples. The verified wheel is copied to `dist/` and its SHA-256 is printed.
@@ -78,7 +82,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" PYTHON="$PWD/.venv/bin/python" \
 To run the example separately, install the built wheel into an active Python 3.14 venv and execute the file.
 
 ```sh
-python -m pip install dist/gradient-0.1.0a7-py3-none-any.whl
+python -m pip install dist/gradient-0.1.0a8-py3-none-any.whl
 python -I examples/linear_loss.py
 ```
 
@@ -92,7 +96,7 @@ ref=artifacts/phase1/torch-cpu/bin/python
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt numpy==2.5.5
 "$ref" -m pip install --only-binary=:all: -c tests/reference/constraints-cpu.txt \
     --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
-"$ref" -m pip install dist/gradient-0.1.0a7-py3-none-any.whl pytest==9.2.0
+"$ref" -m pip install dist/gradient-0.1.0a8-py3-none-any.whl pytest==9.2.0
 "$ref" -m pip check
 "$ref" -I tests/reference/check_environment.py
 repo_root=$PWD
